@@ -15,7 +15,7 @@ Consult the following papers for more detailed information:
 import numpy as np
 import matplotlib.pyplot as plt
 
-from ics.cobraCharmer.cobraCoach import engineer
+from ics.cobraCharmer.cobraCoach import engineer, movePlanner
 
 from . import plotUtils
 
@@ -53,6 +53,9 @@ class CollisionSimulator():
         self.movingCobras = np.logical_and(
             self.goodCobras, self.targets.notNull)
 
+        # Good cobras without a target, which the FPS parks on their black dots
+        self.dotCobras = np.logical_and(self.goodCobras, ~self.targets.notNull)
+
         # Define some internal variables that will be filled by the run method
         self.fiberPositions = None
         self.elbowPositions = None
@@ -65,8 +68,10 @@ class CollisionSimulator():
         self.nEndPointCollisions = None
         self.interferences = None
         self.nInterferences = None
+        self.plan = None
 
-    def run(self, timeStep=20, maxSteps=2000):
+    def run(self, timeStep=20, maxSteps=2000, legacy=False, plan=True,
+            maxWaves=3, tries=8, parkOnDots=True):
         """Runs the collisions simulator.
 
         Parameters
@@ -75,15 +80,33 @@ class CollisionSimulator():
             The trajectories time step resolution in steps. Default is 20 steps.
         maxSteps: int, optional
             The trajectories maximum number of steps. Default is 2000 steps.
+        legacy: bool, optional
+            If True, simulate the older two-step strategy
+            (engineer.createTrajectory) instead of the move the FPS makes
+            (engineer.moveTwoSteps). Default is False.
+        plan: bool, optional
+            If True, plan the second step against neighbour collisions (waves
+            and folds) as moveToPfsDesign does. Default is True.
+        maxWaves: int, optional
+            The maximum number of waves in the planned second step. Default
+            is 3.
+        tries: int, optional
+            The number of moves simulated. Default is 8.
+        parkOnDots: bool, optional
+            If True, the good cobras without a target move to their black dots,
+            as moveToPfsDesign parks them. Default is True.
 
         """
         # Calculate the cobra trajectories
-        self.calculateTrajectories(timeStep, maxSteps)
+        self.calculateTrajectories(timeStep, maxSteps, legacy=legacy,
+                                   plan=plan, maxWaves=maxWaves, tries=tries,
+                                   parkOnDots=parkOnDots)
 
         # Detect cobra collisions while they move
         self.detectCollisions()
 
-    def calculateTrajectories(self, timeStep, maxSteps):
+    def calculateTrajectories(self, timeStep, maxSteps, legacy=False,
+                              plan=True, maxWaves=3, tries=8, parkOnDots=True):
         """Calculates the cobra trajectories.
 
         Parameters
@@ -92,28 +115,60 @@ class CollisionSimulator():
             The trajectories time step resolution in steps.
         maxSteps: int
             The trajectories maximum number of steps.
+        legacy, plan, maxWaves, tries, parkOnDots: optional
+            See run.
 
         """
         # Get the cobra coach instance from the bench
         cobraCoach = self.bench.cobras.cobraCoach
 
-        # Calculate the theta and phi angles at the target positions
-        thetaAngles, phiAngles, _ = cobraCoach.pfi.positionsToAngles(
-            cobraCoach.allCobras[self.movingCobras],
-            self.targets.positions[self.movingCobras])
-
-        # Select the first angles solution
-        thetaAngles = thetaAngles[:, 0]
-        phiAngles = phiAngles[:, 0]
-
         # Initialize the engineer module
         engineer.setCobraCoach(cobraCoach)
         engineer.setConstantOntimeMode(maxSteps=maxSteps)
 
-        # Calculate the cobra trajectories
-        trajectories, _ = engineer.createTrajectory(
-            np.where(self.movingCobras)[0], thetaAngles, phiAngles,
-            tries=8, twoSteps=True, threshold=20.0, timeStep=timeStep)
+        if legacy:
+            # Calculate the theta and phi angles at the target positions
+            thetaAngles, phiAngles, _ = cobraCoach.pfi.positionsToAngles(
+                cobraCoach.allCobras[self.movingCobras],
+                self.targets.positions[self.movingCobras])
+
+            # Calculate the cobra trajectories with the older strategy
+            trajectories, _ = engineer.createTrajectory(
+                np.where(self.movingCobras)[0], thetaAngles[:, 0],
+                phiAngles[:, 0], tries=tries, twoSteps=True, threshold=20.0,
+                timeStep=timeStep)
+            self.plan = None
+        else:
+            # The cobras with a target, and those parked on their black dots
+            positions = np.array(self.targets.positions)
+            toDot = np.zeros(self.nCobras, dtype=bool)
+
+            if parkOnDots:
+                toDot = self.dotCobras.copy()
+                positions[toDot] = self.bench.blackDots.centers[toDot]
+
+            cobraIndices = np.where(self.movingCobras | toDot)[0]
+            thetaAngles, phiAngles, _ = cobraCoach.pfi.positionsToAngles(
+                cobraCoach.allCobras[cobraIndices], positions[cobraIndices])
+            thetaAngles = thetaAngles[:, 0]
+            phiAngles = phiAngles[:, 0]
+
+            # A black dot the cobra cannot reach leaves it where it is
+            solved = np.isfinite(thetaAngles) & np.isfinite(phiAngles)
+            solved |= ~toDot[cobraIndices]
+            cobraIndices = cobraIndices[solved]
+            thetaAngles = thetaAngles[solved]
+            phiAngles = phiAngles[solved]
+            self.dotCobras = np.zeros(self.nCobras, dtype=bool)
+            self.dotCobras[cobraIndices[toDot[cobraIndices]]] = True
+
+            # Simulate the move the FPS makes: intermediate points on the
+            # target lines, then a synchronized (and planned) second step.
+            # The dot cobras go straight to their dots
+            trajectories, _, self.plan = engineer.createTwoStepTrajectory(
+                cobraIndices, thetaAngles, phiAngles, tries=tries, plan=plan,
+                maxWaves=maxWaves, linkRadius=self.bench.cobras.linkRadius,
+                threshold=20.0, timeStep=timeStep, noVia=toDot[cobraIndices])
 
         # Calculate the fiber and elbow positions along the cobra trajectories
         self.fiberPositions = trajectories.calculateFiberPositions(cobraCoach)
@@ -128,22 +183,17 @@ class CollisionSimulator():
         cobraAssociations = self.bench.cobraAssociations
         linkRadius = self.bench.cobras.linkRadius
 
-        # Calculate the distances between the cobras links for each step in the
-        # trajectory
-        startPoints1 = self.fiberPositions[cobraAssociations[0]].ravel()
-        endPoints1 = self.elbowPositions[cobraAssociations[0]].ravel()
-        startPoints2 = self.fiberPositions[cobraAssociations[1]].ravel()
-        endPoints2 = self.elbowPositions[cobraAssociations[1]].ravel()
-        distances = CollisionSimulator.distancesBetweenLineSegments(
-            startPoints1, endPoints1, startPoints2, endPoints2)
-
-        # Reshape the distances array
-        distances = distances.reshape((cobraAssociations.shape[1], self.nSteps))
-
-        # Detect trajectory collisions between cobra associations
+        # Detect trajectory collisions between cobra associations, with the
+        # collision model the FPS move planner uses (movePlanner.pairClearance)
         minimumSeparation = linkRadius[cobraAssociations[0]] + linkRadius[
             cobraAssociations[1]]
-        trajectoryCollisions = distances < minimumSeparation[:, np.newaxis]
+        clearances = movePlanner.pairClearance(
+            self.fiberPositions[cobraAssociations[0]],
+            self.elbowPositions[cobraAssociations[0]],
+            self.fiberPositions[cobraAssociations[1]],
+            self.elbowPositions[cobraAssociations[1]],
+            minimumSeparation[:, np.newaxis])
+        trajectoryCollisions = clearances < 0
 
         # Check which cobra associations are affected by collisions
         self.associationCollisions = np.any(trajectoryCollisions, axis=1)
