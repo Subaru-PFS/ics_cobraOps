@@ -273,6 +273,7 @@ class TargetSelector(ABC):
         """
         # Extract some useful information
         nCobras = self.bench.cobras.nCobras
+        cobraCenters = self.bench.cobras.centers
         blackDotsPositions = self.bench.blackDots.centers
         blackDotsRadius = self.bench.blackDots.radius
         brokenCobrasCenters = self.bench.cobras.centers[
@@ -305,7 +306,6 @@ class TargetSelector(ABC):
         _, rMax = targetValidation.applySafetyMargin(
             self.bench.cobras.rMin, self.bench.cobras.rMax, safetyMargin,
             maximumDistance=maximumDistance)
-        cobraCenters = self.bench.cobras.centers
         candidates = self.kdTree.query_ball_point(
             np.column_stack((cobraCenters.real, cobraCenters.imag)), rMax,
             return_sorted=False)
