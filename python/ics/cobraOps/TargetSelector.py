@@ -206,7 +206,8 @@ class TargetSelector(ABC):
         # Get the cobra center and the patrol area limits
         cobraCenter = self.bench.cobras.centers[cobraIndex]
         rMin, rMax = targetValidation.applySafetyMargin(
-            self.bench.cobras.rMin[cobraIndex], self.bench.cobras.rMax[cobraIndex],
+            self.bench.cobras.rMin[cobraIndex],
+            self.bench.cobras.rMax[cobraIndex],
             safetyMargin, maximumDistance=maximumDistance)
 
         # Get all the targets that the cobra can reach. Remember to
@@ -310,8 +311,10 @@ class TargetSelector(ABC):
             return_sorted=False)
 
         # Obtain the cobra-target associations
-        noTargets = (np.zeros(0, dtype=int), np.zeros(0, dtype=complex),
-                     np.zeros(0))
+        noTargets = (
+            np.array([], dtype=int),
+            np.array([], dtype=complex),
+            np.array([], dtype=float))
         associations = [(i, *noTargets) for i in range(nCobras)]
         targetsPerCobra = np.zeros(nCobras, dtype=int)
 
@@ -344,8 +347,9 @@ class TargetSelector(ABC):
                 badCobrasDistances > badCobrasAvoidDistance, axis=1)
 
             # Save the cobra-target association information
-            associations[i] = (i, indices[validTargets],
-                               positions[validTargets], distances[validTargets])
+            associations[i] = (
+                i, indices[validTargets], positions[validTargets],
+                distances[validTargets])
             targetsPerCobra[i] = validTargets.sum()
 
         # Create the accessible target arrays
@@ -362,23 +366,21 @@ class TargetSelector(ABC):
         targetPositions = [positions for _, _, positions, _ in associations]
 
         for nTargets in np.unique(targetsPerCobra[targetsPerCobra > 0]):
-            cobraIndices = np.flatnonzero(targetsPerCobra == nTargets)
-
             # calculateElbowPositions takes positions for the whole fleet and
             # selects the group rows, so the other rows are left as NaN
+            cobraIndices = np.flatnonzero(targetsPerCobra == nTargets)
             positions = np.full((nCobras, nTargets), np.nan, dtype=complex)
             positions[cobraIndices] = [targetPositions[i] for i in cobraIndices]
             elbows = self.bench.cobras.calculateElbowPositions(
                 positions, indices=cobraIndices)
             self.accessibleTargetElbows[cobraIndices, :nTargets] = elbows
 
-        # Fill the arrays with the cobra-target association information.
-        # Cobras without targets are skipped: permutation(0) would not draw
-        # any random number either
+        # Fill the arrays with the cobra-target association information
         for i, indices, positions, distances in associations:
             # Get the total number of accessible targets for this cobra
             nTargets = len(indices)
 
+            # Move to the next cobra if this one has no accessible targets
             if nTargets == 0:
                 continue
 
@@ -487,24 +489,28 @@ class TargetSelector(ABC):
             A boolean numpy array, True for the points outside all circles.
 
         """
-        isOutside = np.ones(len(points), dtype=bool)
+        # Return if there are no points or no circles to check
+        isOutside = np.full(len(points), True)
 
         if len(points) == 0 or len(centers) == 0:
             return isOutside
 
+        # Make sure radii has the same shape as centers
         radii = np.broadcast_to(radii, centers.shape)
 
-        # Search slightly beyond the largest radius, so that rounding in the
-        # KD tree distances cannot miss a circle that the exact test catches
-        kdTree = KDTree(np.column_stack((centers.real, centers.imag)))
-        nearCircles = kdTree.query_ball_point(
+        # Get the nearby circles for each point using a KD tree and the maximum
+        # circle radius. Search slightly beyond that radius, so that rounding
+        # in the KD tree distances cannot miss a circle
+        circlesKdTree = KDTree(np.column_stack((centers.real, centers.imag)))
+        nearbyCirclesIndices = circlesKdTree.query_ball_point(
             np.column_stack((points.real, points.imag)),
             radii.max() * (1 + 1e-9))
 
-        for i, circles in enumerate(nearCircles):
-            if circles:
+        # Check which points are outside all circles
+        for i, circleIndices in enumerate(nearbyCirclesIndices):
+            if len(circleIndices) > 0:
                 isOutside[i] = np.all(
-                    np.abs(points[i] - centers[circles]) > radii[circles])
+                    np.abs(points[i] - centers[circleIndices]) > radii[circleIndices])
 
         return isOutside
 

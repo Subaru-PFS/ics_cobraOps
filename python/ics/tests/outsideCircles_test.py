@@ -18,8 +18,9 @@ def test_matchesBruteForce():
     points = 50 * (rng.random(2000) + 1j * rng.random(2000))
     centers = 50 * (rng.random(300) + 1j * rng.random(300))
     radii = 1 + rng.random(300)
-    assert np.array_equal(TargetSelector._outsideCircles(points, centers, radii),
-                          bruteForce(points, centers, radii))
+    assert np.array_equal(
+        TargetSelector._outsideCircles(points, centers, radii),
+        bruteForce(points, centers, radii))
 
 
 def test_pointsOnTheCircleEdge():
@@ -27,8 +28,9 @@ def test_pointsOnTheCircleEdge():
     radii = np.array([1.25, 1.2276])
     angles = np.exp(1j * np.linspace(0, 2 * np.pi, 7))
     points = (centers + radii * angles[:, np.newaxis]).ravel()
-    assert np.array_equal(TargetSelector._outsideCircles(points, centers, radii),
-                          bruteForce(points, centers, radii))
+    assert np.array_equal(
+        TargetSelector._outsideCircles(points, centers, radii),
+        bruteForce(points, centers, radii))
 
 
 def test_scalarZeroAndNegativeRadius():
